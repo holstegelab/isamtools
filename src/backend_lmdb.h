@@ -107,6 +107,10 @@ typedef enum lmdb_view_iter_kind {
 typedef struct lmdb_view_iter lmdb_view_iter_t;
 typedef struct lmdb_store_iter lmdb_store_iter_t;
 
+/* Read-only opens skip the LMDB lock file unless requested (global --lock, ISAM_LMDB_LOCK=1). */
+void isam_set_read_lock(int on);
+int isam_read_lock_requested(void);
+
 lmdb_backend_t *lmdb_backend_open(const char *path, int readonly,
                                   size_t map_size_bytes);
 void            lmdb_backend_close(lmdb_backend_t *b);

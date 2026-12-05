@@ -15,7 +15,11 @@ For the proposed tag ownership, fallback, and comparison model, see
 The project is now LMDB-only. A store `.ssam` or view `.isam` path is a
 file-backed LMDB environment
 opened with `MDB_NOSUBDIR`, and LMDB creates the sibling lock file
-`<path>-lock` while the environment exists.
+`<path>-lock` while the environment exists. Read-only commands open environments with `MDB_NOLOCK` and create no lock file, unless
+`--lock` (global option) or `ISAM_LMDB_LOCK=1` is given: LMDB's lock file is not reliable on network
+filesystems such as CephFS, where a second opener can reset the reader table under a running reader.
+Without the lock a reader is only safe while no process writes the same environment; writers
+(index, import, annotate, sort, update, rehint) always use the lock file.
 
 ## Design Summary
 

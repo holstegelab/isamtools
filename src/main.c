@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 
+void isam_set_read_lock(int on);   /* backend_lmdb.c */
 int cmd_index   (int argc, char **argv);
 int cmd_import  (int argc, char **argv);
 int cmd_check   (int argc, char **argv);
@@ -33,11 +34,23 @@ static void usage(void) {
         "  update     Mutate metadata of a .ssam/.isam.\n"
         "  rehint     Re-resolve alignment-view store_read_id values by QNAME.\n"
         "\n"
-        "Run `isamtools <command> --help` for command-specific options.\n",
+        "Run `isamtools <command> --help` for command-specific options.\n"
+        "\n"
+        "Global option:\n"
+        "  --lock     Read-only commands also use the LMDB lock file (default: no lock file, so\n"
+        "             readers never reset each other on network filesystems; only safe while no\n"
+        "             process writes the same .ssam/.isam). Also ISAM_LMDB_LOCK=1. Writers always lock.\n",
         stderr);
 }
 
 int main(int argc, char **argv) {
+    /* Global --lock (any position): read-only opens use LMDB's lock file. Removed from argv. */
+    int kept = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--lock")) { isam_set_read_lock(1); continue; }
+        argv[kept++] = argv[i];
+    }
+    argc = kept; argv[argc] = NULL;
     if (argc < 2) { usage(); return 2; }
     const char *cmd = argv[1];
     int sub_argc = argc - 1;
