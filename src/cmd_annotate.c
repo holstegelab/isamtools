@@ -53,6 +53,22 @@ static int lookup_qname(lmdb_backend_t *lmdb,
     return lmdb_view_lookup_qname(lmdb, qname_hash(qname), qname, out);
 }
 
+/* One LMDB write transaction per ANNOTATE_BATCH rows (2026-12-06). Each put used to commit
+ * (and sync) on its own: two commits per read for HP/PS tags, which on a network file system
+ * (CephFS) annotated a 2M-read view at ~50 rows/s. */
+#define ANNOTATE_BATCH 50000
+static int64_t annotate_commits = 0;
+static int64_t annotate_pending = 0;
+static int64_t annotate_batch = ANNOTATE_BATCH;   /* ISAM_ANNOTATE_BATCH overrides (tests) */
+
+static void batch_step(lmdb_backend_t *lmdb) {
+    if (++annotate_pending < annotate_batch) return;
+    lmdb_backend_commit(lmdb);
+    ++annotate_commits;
+    annotate_pending = 0;
+    lmdb_backend_begin(lmdb);
+}
+
 static void annotate_tags(lmdb_backend_t *lmdb, int is_store,
                           const char *path, const char *cmdline,
                           int allow_missing) {
@@ -95,6 +111,7 @@ static void annotate_tags(lmdb_backend_t *lmdb, int is_store,
             cur = next ? next + 1 : NULL;
         }
         ++n_rows;
+        batch_step(lmdb);
     }
     lmdb_annotation_meta_put(lmdb, "tag", path, cmdline);
     free(line);
@@ -134,6 +151,7 @@ static void annotate_subset(lmdb_backend_t *lmdb, int is_store,
             ++n_added;
         else
             ++n_existing;
+        batch_step(lmdb);
     }
     lmdb_annotation_meta_put(lmdb, "subset", path, cmdline);
     free(line);
@@ -182,6 +200,7 @@ static void annotate_subset_bam(lmdb_backend_t *lmdb, int is_store,
         else
             ++n_existing;
         ++n_records;
+        batch_step(lmdb);
     }
 
     lmdb_annotation_meta_put(lmdb, "subset", path, cmdline);
@@ -250,6 +269,9 @@ int cmd_annotate(int argc, char **argv) {
                  "%s%s", i ? " " : "", argv[i]);
     }
 
+    const char *batch_env = getenv("ISAM_ANNOTATE_BATCH");
+    if (batch_env && atoll(batch_env) > 0) annotate_batch = atoll(batch_env);
+    lmdb_backend_begin(lmdb);
     if (subset && from_bam)
         annotate_subset_bam(lmdb, is_store, subset, desc, from_bam, cmdbuf,
                             allow_missing);
@@ -258,6 +280,9 @@ int cmd_annotate(int argc, char **argv) {
                         allow_missing);
     else
         annotate_tags(lmdb, is_store, from, cmdbuf, allow_missing);
+    lmdb_backend_commit(lmdb);
+    ++annotate_commits;
+    fprintf(stderr, "isamtools annotate: %lld write transaction(s)\n", (long long)annotate_commits);
 
     lmdb_backend_close(lmdb);
     free(isam_path);
