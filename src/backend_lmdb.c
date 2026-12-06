@@ -1,3 +1,5 @@
+#include <string.h>
+#include <stdlib.h>
 #include "common.h"
 #include "backend_lmdb.h"
 #include "aux_tags.h"
@@ -1132,6 +1134,15 @@ static int lmdb_view_get_record_txn(lmdb_backend_t *b,
     return 1;
 }
 
+static int isam_read_lock = 0;
+
+void isam_set_read_lock(int on) { isam_read_lock = on; }
+
+int isam_read_lock_requested(void) {
+    const char *env = getenv("ISAM_LMDB_LOCK");
+    return isam_read_lock || (env && strcmp(env, "1") == 0);
+}
+
 lmdb_backend_t *lmdb_backend_open(const char *path, int readonly,
                                   size_t map_size_bytes) {
     lmdb_backend_t *b = xcalloc(1, sizeof *b);
@@ -1150,6 +1161,12 @@ lmdb_backend_t *lmdb_backend_open(const char *path, int readonly,
     if (rc) lmdb_die(rc, "env_set_mapsize", path);
 
     int flags = MDB_NOSUBDIR | MDB_NOTLS | (readonly ? MDB_RDONLY : 0);
+    /* Read-only opens use no lock file unless asked for (--lock or ISAM_LMDB_LOCK=1). LMDB's lock
+     * file is not reliable on network filesystems (CephFS): a second opener can reset the reader
+     * table under a running reader (txn_begin: Invalid argument). Without the lock, a reader is
+     * only safe while nobody writes the environment. Writers always lock. */
+    if (readonly && !isam_read_lock_requested())
+        flags |= MDB_NOLOCK;
     rc = mdb_env_open(b->env, path, flags, 0664);
     if (rc) lmdb_die(rc, "env_open", path);
 

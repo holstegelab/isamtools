@@ -94,6 +94,7 @@ test: all
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) bash tests/tag_policy.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/lmdb_compat.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/annotate_batch.sh
+	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/read_lock.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_run_with_bam.py -v
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_store_order.py -v
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_coordinate_decode.py -v
