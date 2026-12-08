@@ -847,7 +847,10 @@ int cmd_import(int argc, char **argv) {
             .store_read_id = srec.read_id,
             .flag = b->core.flag,
             .tid = b->core.tid,
-            .pos0 = (is_unmapped || b->core.pos < 0) ? -1 : (int64_t)b->core.pos,
+            /* Placed unmapped records (FUNMAP with a tid/pos, normally the mate's position)
+             * keep their POS: SAM requires it, and check compares it. end0 stays -1, so
+             * they remain in the unmapped key space and never match a region overlap. */
+            .pos0 = b->core.pos < 0 ? -1 : (int64_t)b->core.pos,
             .end0 = end0,
             .mapq = b->core.qual,
             .n_cigar = n_cigar,

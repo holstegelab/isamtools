@@ -23,6 +23,12 @@ second `.isam` view file. That secondary BAM/CRAM can then be deleted.
 alignment data from the view and fetching the canonical payload from the
 original BAM/CRAM via the stored offset.
 
+A Rust implementation of isamtools is available at
+[holstegelab/isamtools-soba](https://github.com/holstegelab/isamtools-soba).
+
+`isamtools --version` prints the isamtools build (git commit) and the HTSlib
+and LMDB versions it was built with.
+
 ## Quick start
 
 ```bash
