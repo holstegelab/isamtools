@@ -21,6 +21,12 @@ isamtools annotate [options] <isam-or-store>
 qname<TAB>TAG:TYPE:VALUE<TAB>TAG:TYPE:VALUE
 ```
 
+VALUE is the SAM text form: `XN:i:1234`, `XF:f:1.25`, `XS:Z:text`, `XC:A:c`,
+`XH:H:1AE3`, and arrays as `XB:B:SUBTYPE,v1,v2,...` with SUBTYPE one of
+`cCsSiIf` (for example `XB:B:c,1,-2,3`; `XB:B:i` is an empty array). Values are
+checked when annotating: a malformed number, an out-of-range array item or an
+unknown array subtype stops `annotate` with an error.
+
 ## Subset Format
 
 One QNAME per line.

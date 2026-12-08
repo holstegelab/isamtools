@@ -95,6 +95,7 @@ test: all
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/lmdb_compat.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/annotate_batch.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/read_lock.sh
+	TOOL=$(abspath $(BUILD_DIR)/isamtools) tests/item3.sh
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_run_with_bam.py -v
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_store_order.py -v
 	TOOL=$(abspath $(BUILD_DIR)/isamtools) $(PYTHON) -m unittest discover -s tests -p test_coordinate_decode.py -v
@@ -222,12 +223,22 @@ $(BUILD_DIR)/libisam.a: $(ISAM_OBJECTS)
 	$(AR) rcs $@ $^
 	$(RANLIB) $@
 
-$(MAIN_OBJECT): src/main.c | $(OBJ_DIR)/src $(HTSLIB_LIB) $(LMDB_LIB)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNFLAGS) -fvisibility=hidden -fPIC -MMD -MP -c $< -o $@
+# isamtools --version: the git commit (with -dirty for uncommitted changes) is written to
+# isam_version.h, rewritten only when it changes so main.o rebuilds only then.
+ISAM_GIT_VERSION := $(shell git -C '$(CURDIR)' describe --always --dirty --tags 2>/dev/null || echo unknown)
+ISAM_VERSION_HEADER := $(OBJ_DIR)/src/isam_version.h
+
+$(ISAM_VERSION_HEADER): FORCE | $(OBJ_DIR)/src
+	@printf '#define ISAM_VERSION "%s"\n' '$(ISAM_GIT_VERSION)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+$(MAIN_OBJECT): src/main.c $(ISAM_VERSION_HEADER) | $(OBJ_DIR)/src $(HTSLIB_LIB) $(LMDB_LIB)
+	$(CC) $(CPPFLAGS) -I$(OBJ_DIR)/src $(CFLAGS) $(WARNFLAGS) -fvisibility=hidden -fPIC -MMD -MP -c $< -o $@
 
 -include $(ISAM_OBJECTS:.o=.d) $(MAIN_OBJECT:.o=.d)
 
 $(BUILD_DIR)/isamtools: $(MAIN_OBJECT) $(BUILD_DIR)/libisam.a $(LMDB_LIB) $(HTSLIB_LIB) $(BZIP2_LIB) $(LIBDEFLATE_LIB)
 	$(CC) $(LDFLAGS) $(EXE_LDFLAGS) -o $@ $(MAIN_OBJECT) $(BUILD_DIR)/libisam.a $(LMDB_LIB) $(HTSLIB_LIB) $(BZIP2_LIB) $(LIBDEFLATE_LIB) $(SYS_LIBS)
 
-.PHONY: all deps packages test clean distclean print-config
+.PHONY: all deps packages test clean distclean print-config FORCE
+FORCE:

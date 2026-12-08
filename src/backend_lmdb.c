@@ -462,29 +462,46 @@ static char *copy_text_value(const void *value, size_t value_len) {
     return text;
 }
 
-static int64_t read_tag_int_value(char type, const void *value, size_t value_len) {
+/* Two encodings reach append_read_tag_value:
+ *  - binary: a BAM aux payload from a read_aux blob (fixed-width little-endian integers/floats,
+ *    B arrays as subtype + u32 count + items);
+ *  - text: a read_tag table value written by `annotate`, i.e. the SAM text form after TYPE:
+ *    ("1234", "1.25", "c,1,-2,3").
+ * The two must never be guessed from the value length: "1234" is 4 bytes but is not an int32. */
+enum { READ_TAG_BINARY = 0, READ_TAG_TEXT = 1 };
+
+static int64_t read_tag_int_value(char type, const void *value, size_t value_len, int text_form,
+                                  const char *tag) {
     const unsigned char *raw = value;
-    switch (type) {
-    case 'c': if (value_len == 1) return (int8_t)raw[0]; break;
-    case 'C': if (value_len == 1) return raw[0]; break;
-    case 's': if (value_len == 2) return (int16_t)get_le16(raw); break;
-    case 'S': if (value_len == 2) return get_le16(raw); break;
-    case 'i': if (value_len == 4) return (int32_t)get_le32(raw); break;
-    case 'I': if (value_len == 4) return get_le32(raw); break;
-    default: break;
+    if (!text_form) {
+        switch (type) {
+        case 'c': if (value_len == 1) return (int8_t)raw[0]; break;
+        case 'C': if (value_len == 1) return raw[0]; break;
+        case 's': if (value_len == 2) return (int16_t)get_le16(raw); break;
+        case 'S': if (value_len == 2) return get_le16(raw); break;
+        case 'i': if (value_len == 4) return (int32_t)get_le32(raw); break;
+        case 'I': if (value_len == 4) return get_le32(raw); break;
+        default: break;
+        }
+        die("invalid binary integer read_tag '%s' (type %c, %zu bytes)", tag, type, value_len);
     }
 
     char *text = copy_text_value(value, value_len);
     char *end = NULL;
+    errno = 0;
     long long parsed = strtoll(text, &end, 10);
-    if (!text[0] || (end && *end))
-        die("invalid integer read_tag value '%s'", text);
+    if (!text[0] || (end && *end) || errno == ERANGE ||
+        parsed < INT32_MIN || parsed > (long long)UINT32_MAX)
+        die("invalid integer read_tag '%s' value '%s'", tag, text);
     free(text);
     return (int64_t)parsed;
 }
 
-static float read_tag_float_value(const void *value, size_t value_len) {
-    if (value_len == 4) {
+static float read_tag_float_value(const void *value, size_t value_len, int text_form,
+                                  const char *tag) {
+    if (!text_form) {
+        if (value_len != 4)
+            die("invalid binary float read_tag '%s' (%zu bytes)", tag, value_len);
         union {
             uint32_t u32;
             float f;
@@ -496,16 +513,73 @@ static float read_tag_float_value(const void *value, size_t value_len) {
     char *end = NULL;
     double parsed = strtod(text, &end);
     if (!text[0] || (end && *end))
-        die("invalid float read_tag value '%s'", text);
+        die("invalid float read_tag '%s' value '%s'", tag, text);
     free(text);
     return (float)parsed;
+}
+
+/* Parse SAM text array "SUB,v1,v2,..." (SUB one of cCsSiIf; zero items allowed as "SUB")
+ * into the binary layout used by bam_aux_update_array. Returns malloc'd items; dies on error. */
+static void *parse_text_array(const void *value, size_t value_len, const char *tag,
+                              uint8_t *subtype, uint32_t *count) {
+    char *text = copy_text_value(value, value_len);
+    int item_size = text[0] ? aux_array_item_size((uint8_t)text[0]) : -1;
+    if (item_size < 0 || (text[1] != 0 && text[1] != ','))
+        die("invalid array read_tag '%s' value '%s' (need SUBTYPE,v1,v2,... with "
+            "SUBTYPE one of cCsSiIf)", tag, text);
+    *subtype = (uint8_t)text[0];
+
+    size_t n = 0;
+    for (const char *q = text + 1; *q; ++q) if (*q == ',') ++n;
+    if (n > UINT32_MAX) die("array read_tag '%s' too long", tag);
+    unsigned char *items = xmalloc(n ? n * (size_t)item_size : 1);
+
+    char *cur = text[1] ? text + 2 : text + 1;
+    for (size_t i = 0; i < n; ++i) {
+        char *comma = strchr(cur, ',');
+        if (comma) *comma = 0;
+        char *end = NULL;
+        unsigned char *dst = items + i * (size_t)item_size;
+        if (*subtype == 'f') {
+            float f = strtof(cur, &end);
+            if (!*cur || *end) goto bad;
+            memcpy(dst, &f, 4);
+        } else {
+            errno = 0;
+            long long v = strtoll(cur, &end, 10);
+            if (!*cur || *end || errno == ERANGE) goto bad;
+            long long lo, hi;
+            switch (*subtype) {
+            case 'c': lo = INT8_MIN;  hi = INT8_MAX;   break;
+            case 'C': lo = 0;         hi = UINT8_MAX;  break;
+            case 's': lo = INT16_MIN; hi = INT16_MAX;  break;
+            case 'S': lo = 0;         hi = UINT16_MAX; break;
+            case 'i': lo = INT32_MIN; hi = INT32_MAX;  break;
+            default:  lo = 0;         hi = UINT32_MAX; break;
+            }
+            if (v < lo || v > hi) goto bad;
+            switch (item_size) {
+            case 1: { uint8_t  x = (uint8_t)v;  memcpy(dst, &x, 1); break; }
+            case 2: { uint16_t x = (uint16_t)v; memcpy(dst, &x, 2); break; }
+            default:{ uint32_t x = (uint32_t)v; memcpy(dst, &x, 4); break; }
+            }
+        }
+        cur = comma ? comma + 1 : cur + strlen(cur);
+        continue;
+    bad:
+        die("invalid array read_tag '%s' item '%s' for subtype %c", tag, cur, *subtype);
+    }
+    free(text);
+    *count = (uint32_t)n;
+    return items;
 }
 
 static void append_read_tag_value(bam1_t *record,
                                   const char tag[2],
                                   char type,
                                   const void *value,
-                                  size_t value_len) {
+                                  size_t value_len,
+                                  int text_form) {
     if (type == 'A') {
         if (value_len == 0)
             die("invalid empty character read_tag '%s'", tag);
@@ -529,16 +603,27 @@ static void append_read_tag_value(bam1_t *record,
     }
     if (type == 'c' || type == 'C' || type == 's' || type == 'S' ||
         type == 'i' || type == 'I') {
-        if (bam_aux_update_int(record, tag, read_tag_int_value(type, value, value_len)) != 0)
+        if (bam_aux_update_int(record, tag,
+                               read_tag_int_value(type, value, value_len, text_form, tag)) != 0)
             die("failed to append aux tag '%s'", tag);
         return;
     }
     if (type == 'f') {
-        if (bam_aux_update_float(record, tag, read_tag_float_value(value, value_len)) != 0)
+        if (bam_aux_update_float(record, tag,
+                                 read_tag_float_value(value, value_len, text_form, tag)) != 0)
             die("failed to append aux tag '%s'", tag);
         return;
     }
     if (type == 'B') {
+        if (text_form) {
+            uint8_t subtype = 0;
+            uint32_t count = 0;
+            void *items = parse_text_array(value, value_len, tag, &subtype, &count);
+            if (bam_aux_update_array(record, tag, subtype, count, items) != 0)
+                die("failed to append aux tag '%s'", tag);
+            free(items);
+            return;
+        }
         const unsigned char *raw = value;
         if (value_len < 5)
             die("invalid array read_tag '%s'", tag);
@@ -699,7 +784,7 @@ static void apply_aux_blob(bam1_t *record,
             if (bam_aux_del(record, existing) != 0)
                 die("failed to replace aux tag '%s'", tag);
         }
-        append_read_tag_value(record, tag, type, p + 3, (size_t)payload_len);
+        append_read_tag_value(record, tag, type, p + 3, (size_t)payload_len, READ_TAG_BINARY);
         p += 3 + payload_len;
     }
     if (p != end)
@@ -1943,6 +2028,15 @@ void lmdb_read_tag_put(lmdb_backend_t *b,
                        const void *value,
                        size_t value_len,
                        const char *source) {
+    /* Validate the SAM text value now, so a bad annotation fails at annotate time and not
+     * later in view. */
+    static bam1_t *scratch = NULL;
+    if (!scratch && !(scratch = bam_init1())) die("out of memory");
+    if (!type || strlen(type) != 1) die("invalid read tag type");
+    append_read_tag_value(scratch, tag, type[0], value, value_len, READ_TAG_TEXT);
+    uint8_t *added = bam_aux_get(scratch, tag);
+    if (added) bam_aux_del(scratch, added);
+
     int owned = 0;
     MDB_txn *txn = write_txn(b, &owned);
     MDB_val key = read_tag_key(read_id, tag);
@@ -2031,7 +2125,7 @@ void lmdb_read_tags_apply(lmdb_backend_t *b,
             if (bam_aux_del(record, existing) != 0)
                 die("failed to replace aux tag '%s'", tag);
         }
-        append_read_tag_value(record, tag, type, value, value_len);
+        append_read_tag_value(record, tag, type, value, value_len, READ_TAG_TEXT);
 
         rc = mdb_cursor_get(cursor, &key, &val, MDB_NEXT);
     }
