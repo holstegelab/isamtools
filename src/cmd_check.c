@@ -25,6 +25,9 @@ static void usage(void) {
         "  --store-index PATH  Store .ssam path.\n"
         "  --batch-records N   Group N view records by canonical CRAM container\n"
         "                      before fetching payloads (default 65536).\n"
+        "  --decode-threads N  Decode canonical CRAM containers with N parallel\n"
+        "                      workers ahead of each batch (1..64; view checks\n"
+        "                      against an indexed CRAM store only).\n"
         "  --allow-missing     Skip primary records absent from the store.\n"
         "  -h, --help          Show this help.\n",
         stderr);
@@ -301,7 +304,8 @@ static int isam_check_view_against_bam_batched(
                                 const char *view_path,
                                 const char *store_override,
                                 const char *store_index_override,
-                                size_t batch_records) {
+                                size_t batch_records,
+                                int decode_threads) {
     if (batch_records == 0)
         die("check batch size must be positive");
     if (batch_records > SIZE_MAX / sizeof(check_batch_record_t) ||
@@ -316,6 +320,8 @@ static int isam_check_view_against_bam_batched(
 
     view_t *v = view_open_read(view_path);
     view_link_store(v, store_override, store_index_override);
+    if (decode_threads)
+        store_set_decode_threads(v->store, decode_threads, NULL);
     isam_tag_set_t shared_tags, dropped_tags;
     load_view_tag_sets(v, &shared_tags, &dropped_tags);
 
@@ -326,6 +332,9 @@ static int isam_check_view_against_bam_batched(
     check_batch_record_t *batch = xcalloc(batch_records, sizeof *batch);
     check_fetch_order_t *fetch_order =
         xmalloc(batch_records * sizeof *fetch_order);
+    /* Shallow copies in fetch order: the decoder pool reads only locators. */
+    store_record_t *ahead = decode_threads
+        ? xmalloc(batch_records * sizeof *ahead) : NULL;
     int64_t n_checked = 0;
 
     while (1) {
@@ -373,10 +382,25 @@ static int isam_check_view_against_bam_batched(
 
         qsort(fetch_order, n_batch, sizeof *fetch_order,
               compare_check_fetch_order);
+        if (ahead)
+            for (size_t i = 0; i < n_batch; ++i)
+                ahead[i] = batch[fetch_order[i].batch_index].store;
+        size_t submitted = 0;
         for (size_t i = 0; i < n_batch; ++i) {
             check_batch_record_t *item = &batch[fetch_order[i].batch_index];
-            int frc = payload_cache_fetch(cache, v->store, &item->store,
+            int frc;
+            if (ahead) {
+                /* Every container submitted here is demanded later in this
+                 * batch, so fetch through the slice cache, not the read cache. */
+                if (submitted < i) submitted = i;
+                submitted += store_prefetch_payloads(v->store, ahead + submitted,
+                                                     n_batch - submitted);
+                frc = store_fetch_payload(v->store, item->store.qname,
+                                          &item->store, item->canonical);
+            } else {
+                frc = payload_cache_fetch(cache, v->store, &item->store,
                                           item->canonical);
+            }
             if (frc != 0)
                 die("check: payload fetch failed for '%s' (rc=%d)",
                     item->store.qname, frc);
@@ -422,6 +446,7 @@ static int isam_check_view_against_bam_batched(
     free(batch);
     bam_destroy1(view_b);
     payload_cache_destroy(cache);
+    free(ahead);
     lmdb_view_iter_close(it);
     isam_tag_set_destroy(&shared_tags);
     isam_tag_set_destroy(&dropped_tags);
@@ -441,7 +466,7 @@ int isam_check_view_against_bam(const char *input_path,
                                 const char *store_index_override) {
     return isam_check_view_against_bam_batched(
         input_path, view_path, store_override, store_index_override,
-        DEFAULT_CHECK_BATCH_RECORDS);
+        DEFAULT_CHECK_BATCH_RECORDS, 0);
 }
 
 int isam_check_store_against_bam(const char *input_path,
@@ -525,6 +550,7 @@ int cmd_check(int argc, char **argv) {
     const char *store_index_path = NULL;
     size_t batch_records = DEFAULT_CHECK_BATCH_RECORDS;
     int batch_records_set = 0;
+    int decode_threads = 0;
     int allow_missing = 0;
 
     static struct option longopts[] = {
@@ -533,6 +559,7 @@ int cmd_check(int argc, char **argv) {
         {"store-index",   required_argument, 0, 1002},
         {"allow-missing", no_argument,       0, 1003},
         {"batch-records", required_argument, 0, 1004},
+        {"decode-threads", required_argument, 0, 1005},
         {"help",          no_argument,       0, 'h'},
         {0,0,0,0}
     };
@@ -548,6 +575,12 @@ int cmd_check(int argc, char **argv) {
             batch_records = parse_positive_size(optarg, "--batch-records");
             batch_records_set = 1;
             break;
+        case 1005: {
+            size_t workers = parse_positive_size(optarg, "--decode-threads");
+            if (workers > 64) die("--decode-threads must be in 1..64");
+            decode_threads = (int)workers;
+            break;
+        }
         case 'h': usage(); return 0;
         default: usage(); return 2;
         }
@@ -566,10 +599,12 @@ int cmd_check(int argc, char **argv) {
     if (view_path) {
         rc = isam_check_view_against_bam_batched(
             input_path, view_path, store_path, store_index_path,
-            batch_records);
+            batch_records, decode_threads);
     } else {
         if (batch_records_set)
             die("--batch-records requires an alignment-view check");
+        if (decode_threads)
+            die("--decode-threads requires an alignment-view check");
         if (!store_path)
             die("--store is required when no alignment-view .isam is available");
         rc = isam_check_store_against_bam(input_path, store_path,

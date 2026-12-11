@@ -110,6 +110,50 @@ class CoordinateDecodeTests(unittest.TestCase):
                 self.assertGreater(stats['peak_pending'], 0)
                 self.assertLessEqual(stats['peak_pending'], stats['pending_limit'])
 
+    def check(self, input_bam, workers=None, batch=None, cache_mb=1):
+        command = [self.tool, 'check', '--view', str(self.view), '--store', str(self.store),
+                   '--store-index', str(self.index)]
+        if workers is not None:
+            command += ['--decode-threads', str(workers)]
+        if batch is not None:
+            command += ['--batch-records', str(batch)]
+        env = dict(os.environ, ISAM_SLICE_CACHE_MB=str(cache_mb), ISAM_FETCH_STATS='1')
+        return subprocess.run(command + [str(input_bam)], capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    def test_check_with_parallel_container_decoders(self):
+        for workers in (1, 2, 4, 64):
+            for batch in (1, 7, 65536):
+                with self.subTest(workers=workers, batch=batch):
+                    result = self.check(self.base / 'view.bam', workers, batch)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('686 records match', result.stderr)
+                    stats = self.pipeline_stats(result)
+                    self.assertGreater(stats['submitted'], 1)
+                    self.assertEqual(stats['submitted'], stats['completed'])
+                    self.assertLessEqual(stats['peak_pending'], workers * 2)
+
+    def test_check_with_parallel_decoders_still_detects_differences(self):
+        lines = (self.base / 'view.sam').read_text().splitlines(keepends=True)
+        fields = lines[40].split('\t')
+        fields[10] = '#' + fields[10][1:]
+        lines[40] = '\t'.join(fields)
+        (self.base / 'changed.sam').write_text(''.join(lines))
+        changed = self.base / 'changed.bam'
+        self.checked([self.samtools, 'view', '-b', '-o', str(changed), str(self.base / 'changed.sam')])
+        for workers in (None, 4):
+            with self.subTest(workers=workers):
+                result = self.check(changed, workers)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('differs from reconstructed view', result.stderr)
+
+    def test_check_decode_threads_require_a_view_check(self):
+        result = subprocess.run([self.tool, 'check', '--decode-threads', '2', '--store', str(self.store),
+                                 '--store-index', str(self.index), str(self.base / 'canonical.sam')],
+                                capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--decode-threads requires an alignment-view check', result.stderr)
+
     def test_filtered_window_does_not_submit_unused_containers(self):
         result = self.emit(4, ('-q', '100'))
         self.assertEqual(result.stdout, self.emit(options=('-q', '100')).stdout)
