@@ -102,8 +102,7 @@ char *isam_path_absolute(const char *path) {
     return resolved;
 }
 
-char *isam_path_relative_to_index(const char *index_path, const char *path) {
-    if (!path || path_is_absolute_or_uri(path)) return xstrdup(path);
+static char *path_in_index_dir(const char *index_path, const char *path) {
     const char *slash = strrchr(index_path, '/');
     if (!slash) return xstrdup(path);
     size_t prefix = (size_t)(slash - index_path) + 1;
@@ -111,6 +110,23 @@ char *isam_path_relative_to_index(const char *index_path, const char *path) {
     memcpy(resolved, index_path, prefix);
     strcpy(resolved + prefix, path);
     return resolved;
+}
+
+char *isam_path_relative_to_index(const char *index_path, const char *path) {
+    if (!path || strstr(path, "://")) return xstrdup(path);
+    char *recorded = path[0] == '/' ? xstrdup(path)
+                                    : path_in_index_dir(index_path, path);
+    if (access(recorded, F_OK) == 0) return recorded;
+    /* Bundles get moved: a file with the recorded name next to the index
+     * stands in for a recorded location that no longer exists. */
+    const char *slash = strrchr(path, '/');
+    char *sibling = path_in_index_dir(index_path, slash ? slash + 1 : path);
+    if (access(sibling, F_OK) == 0) {
+        free(recorded);
+        return sibling;
+    }
+    free(sibling);
+    return recorded;
 }
 
 char *now_iso8601(void) {

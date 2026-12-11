@@ -33,7 +33,9 @@ char *isam_index_path_for(const char *input_path);
 char *isam_store_index_path_for(const char *store_path);
 
 /* malloc'd paths; absolute paths and URIs are preserved. CLI paths use cwd,
- * while relative persisted references use the containing index directory. */
+ * while relative persisted references use the containing index directory.
+ * A persisted reference that does not exist resolves to the file with the
+ * same name next to the index, when that file exists. */
 char *isam_path_absolute(const char *path);
 char *isam_path_relative_to_index(const char *index_path, const char *path);
 

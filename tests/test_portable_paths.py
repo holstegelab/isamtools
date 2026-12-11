@@ -82,6 +82,23 @@ class PortableBundleTests(unittest.TestCase):
         self.verify_reconstruction(view, cwd=self.other)
         self.verify_reconstruction(Path('restored_archive_bundle/hifi.hg38.isam'), cwd=self.base)
 
+    def test_moved_bundle_finds_store_by_name_next_to_view(self):
+        # Import recorded absolute paths into the old folder; nothing was updated.
+        relocated = self.base / 'moved_without_update'
+        self.bundle.rename(relocated)
+        self.verify_reconstruction(relocated / 'hifi.hg38.isam', cwd=self.other)
+
+    def test_existing_recorded_store_wins_over_file_next_to_view(self):
+        elsewhere = self.base / 'elsewhere'
+        elsewhere.mkdir()
+        for name in ('canon.cram', 'canon.cram.crai', 'canon.ssam'):
+            (self.bundle / name).rename(elsewhere / name)
+        self.run_command([str(self.tool), 'update', '--store-path', '../elsewhere/canon.cram',
+                          '--store-index-path', '../elsewhere/canon.ssam', str(self.view)])
+        (self.bundle / 'canon.cram').write_text('not a store\n')
+        (self.bundle / 'canon.ssam').write_text('not an index\n')
+        self.verify_reconstruction(self.view, cwd=self.other)
+
     def test_explicit_relative_overrides_still_use_caller_cwd(self):
         view = self.move_bundle()
         self.run_command([str(self.tool), 'update', '--store-path', 'absent.cram',
