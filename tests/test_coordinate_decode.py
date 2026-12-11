@@ -282,11 +282,32 @@ class CoordinateDecodeTests(unittest.TestCase):
         self.assertTrue(Path(str(output) + '.bai').is_file())
         self.assertEqual(self.checked([self.samtools, 'view', '-c', str(output), 'chr1']).stdout.strip(), '0')
 
+    def test_count_with_parallel_decoders_matches_serial_count(self):
+        for options in ((), ('-d', 'HP:2'), ('-d', 'zm:101'), ('-F', '2304'), ('-q', '100'),
+                        ('-x', 'MM,ML', '-d', 'HP:1')):
+            for extra in ((), ('--cache-selected',)):
+                with self.subTest(options=options, extra=extra):
+                    serial = self.emit(options=('-c', *options)).stdout
+                    result = self.emit(4, ('-c', *extra, *options))
+                    self.assertEqual(result.stdout, serial)
+                    emitted = self.emit(4, options).stdout
+                    self.assertEqual(int(serial), sum(1 for line in emitted.splitlines()
+                                                     if not line.startswith('@')))
+                    if '-d' in options:
+                        stats = self.pipeline_stats(result)
+                        self.assertGreater(stats['submitted'], 1)
+                        self.assertEqual(stats['submitted'], stats['completed'])
+        for region in ('chr1:1-3000', '*'):
+            command = [self.tool, 'view', '-c', '-d', 'HP:2', '-T', str(self.reference),
+                       '--store', str(self.store), '--store-index', str(self.index), str(self.view), region]
+            serial = self.checked(command).stdout
+            self.assertEqual(self.checked(command[:2] + ['--decode-threads', '4'] + command[2:]).stdout, serial)
+
     def test_invalid_combinations_fail(self):
         for options in (('--decode-threads', '0'), ('--decode-threads', '65'),
                         ('--decode-threads', '4294967297'),
                         ('--decode-threads', '4', '--order', 'store'),
-                        ('--decode-threads', '4', '-c'), ('--decode-threads', '4', '-p'),
+                        ('--decode-threads', '4', '-p'),
                         ('--cache-selected',), ('--decode-lookahead', '4096'),
                         ('--decode-threads', '4', '--decode-lookahead', '0'),
                         ('--decode-threads', '4', '--decode-lookahead', '65537'),

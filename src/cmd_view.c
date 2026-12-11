@@ -50,7 +50,7 @@ static void usage(void) {
         "      --prepare-reference DIR  Prepare a new raw-M5 directory from -T, then use it.\n"
         "  -@, --threads N  Worker threads for htslib I/O.\n"
         "      --decode-threads N  Independent CRAM container decoders (1..64).\n"
-        "                   Coordinate output only, whole view or one region.\n"
+        "                   Coordinate output or -c, whole view or one region.\n"
         "      --decode-lookahead N  Coordinate metadata window (1..65536; default 512).\n"
         "      --cache-selected  Plan requested payloads; release them after final use.\n"
         "                   Requires --decode-threads and an extra metadata pass.\n"
@@ -858,7 +858,7 @@ static int64_t emit_coordinate_pipeline(samFile *out, view_t *v,
                                        const view_output_policy_t *policy,
                                        const isam_tag_set_t *shared_tags,
                                        const isam_tag_set_t *dropped_tags,
-                                       size_t capacity) {
+                                       size_t capacity, int count_only) {
     lmdb_view_record_t *records = xcalloc(capacity, sizeof *records);
     store_record_t *stores = xcalloc(capacity, sizeof *stores);
     int64_t emitted = 0;
@@ -887,7 +887,7 @@ static int64_t emit_coordinate_pipeline(samFile *out, view_t *v,
         coordinate_prefetch_window(v->store, stores, head, count, &prefetched, capacity);
         emitted += emit_lmdb_record(out, v->hdr, v, &records[head], NULL,
                                     scratch, outb, filter, NULL, policy,
-                                    shared_tags, dropped_tags, 0, payload);
+                                    shared_tags, dropped_tags, count_only, payload);
         if (stores[head].qname) store_payload_release(v->store, &stores[head]);
         lmdb_view_record_clear(&records[head]);
         store_record_clear(&stores[head]);
@@ -1212,9 +1212,9 @@ int cmd_view(int argc, char **argv) {
     if (store_order && (n_regions || bed_path || subset || fetch_pairs))
         die("store order is a full scan and cannot be combined with regions, BED, subsets or fetch-pairs");
     if (decode_threads && (strcasecmp(order, "coordinate") || n_regions > 1 ||
-                           bed_path || subset || fetch_pairs || count_only ||
+                           bed_path || subset || fetch_pairs ||
                            header_only || output_policy.unmap_unselected))
-        die("decode threads require coordinate output, whole view or one region, without BED/subset/fetch-pairs/count/unmap");
+        die("decode threads require coordinate output, whole view or one region, without BED/subset/fetch-pairs/header/unmap");
     if ((lookahead_set || cache_selected) && !decode_threads)
         die("--decode-lookahead and --cache-selected require --decode-threads");
     if (write_index && (out_fmt != VIEW_OUT_BAM || !strcmp(output_path, "-") ||
@@ -1534,7 +1534,7 @@ int cmd_view(int argc, char **argv) {
         }
         seen_aln_ids_destroy(&seen);
     } else {
-        if (count_only && !region && !use_bed_filter &&
+        if (count_only && !decode_threads && !region && !use_bed_filter &&
             (!have_subset || subset_from_store)) {
             iter_kind = LMDB_VIEW_ITER_RECORD;
         } else if (!region && have_subset && !subset_from_store) {
@@ -1564,7 +1564,7 @@ int cmd_view(int argc, char **argv) {
             }
             n_emit += emit_coordinate_pipeline(out, v, it, canon, outb, &filter,
                                               &output_policy, &shared_tags, &dropped_tags,
-                                              (size_t)decode_lookahead);
+                                              (size_t)decode_lookahead, count_only);
         } else while (lmdb_view_iter_next(it, &rec)) {
             if (have_subset && subset_from_store &&
                 !subset_contains(v, subset_from_store, subset_id,
