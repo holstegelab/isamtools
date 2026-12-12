@@ -88,6 +88,49 @@ class PortableBundleTests(unittest.TestCase):
         self.bundle.rename(relocated)
         self.verify_reconstruction(relocated / 'hifi.hg38.isam', cwd=self.other)
 
+    def sample_folder_layout(self):
+        """results/S/{alignments,store}, store path recorded relative to the
+        writer's working directory (as older pipeline versions did)."""
+        sample = self.base / 'results' / 'S'
+        (sample / 'alignments').mkdir(parents=True)
+        shutil.move(str(self.bundle), str(sample / 'store'))
+        (sample / 'store' / 'hifi.hg38.isam').rename(sample / 'alignments' / 'all.hg38.isam')
+        view = sample / 'alignments' / 'all.hg38.isam'
+        self.run_command([str(self.tool), 'update', '--store-path', 'results/S/store/canon.cram',
+                          '--store-index-path', 'results/S/store/canon.ssam', str(view)])
+        return view
+
+    def test_cwd_relative_store_path_found_from_folders_above_the_view(self):
+        view = self.sample_folder_layout()
+        self.verify_reconstruction(view, cwd=self.other)
+        self.verify_reconstruction(Path('results/S/alignments/all.hg38.isam'), cwd=self.base)
+
+    def test_moved_sample_folder_found_by_store_subfolder(self):
+        self.sample_folder_layout()
+        restored = self.base / 'restore' / 'S'
+        restored.parent.mkdir()
+        (self.base / 'results' / 'S').rename(restored)
+        self.verify_reconstruction(restored / 'alignments' / 'all.hg38.isam', cwd=self.other)
+
+    def test_found_store_with_other_header_is_refused(self):
+        view = self.sample_folder_layout()
+        store = self.base / 'results' / 'S' / 'store'
+        for name in ('canon.cram', 'canon.cram.crai', 'canon.ssam'):
+            (store / name).unlink()
+        (self.base / 'other.sam').write_text(
+            '@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@RG\tID:other\tSM:another\n'
+            'read1\t0\tchr1\t1\t60\t8M\t*\t0\t0\tACGTACGT\tIIIIIIII\tRG:Z:other\n')
+        for command in (
+            [self.samtools, 'view', '-C', '-T', str(self.reference), '-o', 'results/S/store/canon.cram', 'other.sam'],
+            [self.samtools, 'index', 'results/S/store/canon.cram'],
+            [str(self.tool), 'index', '-T', str(self.reference), 'results/S/store/canon.cram'],
+        ):
+            self.run_command(command, cwd=self.base)
+        result = subprocess.run([str(self.tool), 'view', '-T', str(self.reference), '-o', '/dev/null', str(view)],
+                                text=True, capture_output=True, cwd=self.other)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('store_header_hash', result.stderr)
+
     def test_existing_recorded_store_wins_over_file_next_to_view(self):
         elsewhere = self.base / 'elsewhere'
         elsewhere.mkdir()

@@ -68,26 +68,50 @@ sam_hdr_t *view_load_header(view_t *v) {
 }
 
 /* Metadata belongs to the view's bundle. CLI overrides, by contrast, retain
- * their normal cwd-relative meaning. Do not reinterpret absolute paths/URIs. */
-static char *view_meta_path(view_t *v, const char *key) {
+ * their normal cwd-relative meaning. Do not reinterpret absolute paths/URIs.
+ * *moved tells whether the recorded location was missing and a moved copy
+ * was found instead. */
+static char *view_meta_path(view_t *v, const char *key, int *moved) {
     char *path = view_meta_get(v, key);
     char *resolved = isam_path_relative_to_index(v->path, path);
+    if (moved && path && resolved && !strstr(path, "://")) {
+        char *as_recorded = path[0] == '/' ? xstrdup(path)
+                          : isam_path_relative_to_index_plain(v->path, path);
+        *moved = strcmp(as_recorded, resolved) != 0;
+        free(as_recorded);
+    }
     free(path);
     return resolved;
+}
+
+/* A store found by name after a move must be the store the view was built
+ * on: compare the header and @SQ hashes import recorded from it. */
+static void check_moved_store(view_t *v, const char *path) {
+    static const char *keys[] = { "store_header_hash", "store_sq_hash" };
+    for (int i = 0; i < 2; ++i) {
+        int64_t want, have;
+        if (!lmdb_backend_meta_get_i64(v->lmdb, keys[i], &want)) continue;
+        if (!lmdb_backend_meta_get_i64(v->store->lmdb, keys[i], &have)) continue;
+        if (want != have)
+            die("view '%s': store '%s' found in place of the recorded store path "
+                "has a different %s; pass --store", v->path, path, keys[i]);
+    }
 }
 
 void view_link_store(view_t *v,
                      const char *store_path_override,
                      const char *store_index_path_override) {
+    int moved = 0;
     char *sp = store_path_override ? xstrdup(store_path_override)
-                    : view_meta_path(v, "store_path");
+                    : view_meta_path(v, "store_path", &moved);
     if (!sp) die("view '%s' has no store_path; pass --store", v->path);
 
     char *sip = store_index_path_override ? xstrdup(store_index_path_override)
-                        : view_meta_path(v, "store_index_path");
+                        : view_meta_path(v, "store_index_path", NULL);
     if (!sip) sip = isam_store_index_path_for(sp);
 
     v->store = store_open(sp, sip);
+    if (moved) check_moved_store(v, sp);
     free(sp); free(sip);
 }
 

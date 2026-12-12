@@ -112,20 +112,58 @@ static char *path_in_index_dir(const char *index_path, const char *path) {
     return resolved;
 }
 
+static char *join_dir(const char *dir, size_t dir_len, const char *path) {
+    char *joined = xmalloc(dir_len + 1 + strlen(path) + 1);
+    memcpy(joined, dir, dir_len);
+    joined[dir_len] = '/';
+    strcpy(joined + dir_len + 1, path);
+    return joined;
+}
+
+/* A recorded relative path that does not resolve next to the index. Bundles
+ * get moved, and older writers recorded paths relative to their working
+ * directory instead of the index. Try, longest first, each tail of the
+ * recorded path that still has a folder in it (store/canon.ssam) from the
+ * index folder and each folder above it; then the bare file name next to the
+ * index. Callers that link a store found this way check its identity. */
+static char *find_moved(const char *index_path, const char *path) {
+    const char *slash = strrchr(index_path, '/');
+    char *where = slash ? xstrdup(index_path) : xstrdup(".");
+    if (slash) where[slash - index_path + (slash == index_path)] = '\0';
+    char *dir = realpath(where, NULL);
+    free(where);
+    for (const char *tail = path; dir && strchr(tail, '/');
+         tail = strchr(tail, '/') + 1) {
+        if (tail[0] == '/') continue;
+        size_t len = strlen(dir);
+        for (;;) {
+            char *candidate = join_dir(dir, len, tail);
+            if (access(candidate, F_OK) == 0) { free(dir); return candidate; }
+            free(candidate);
+            if (len <= 1) break;                       /* tried "/" */
+            while (len > 1 && dir[len - 1] != '/') --len;
+            if (len > 1) --len;                        /* parent folder */
+        }
+    }
+    free(dir);
+    const char *base = strrchr(path, '/');
+    char *sibling = path_in_index_dir(index_path, base ? base + 1 : path);
+    if (access(sibling, F_OK) == 0) return sibling;
+    free(sibling);
+    return NULL;
+}
+
+char *isam_path_relative_to_index_plain(const char *index_path, const char *path) {
+    return path_in_index_dir(index_path, path);
+}
+
 char *isam_path_relative_to_index(const char *index_path, const char *path) {
     if (!path || strstr(path, "://")) return xstrdup(path);
     char *recorded = path[0] == '/' ? xstrdup(path)
                                     : path_in_index_dir(index_path, path);
     if (access(recorded, F_OK) == 0) return recorded;
-    /* Bundles get moved: a file with the recorded name next to the index
-     * stands in for a recorded location that no longer exists. */
-    const char *slash = strrchr(path, '/');
-    char *sibling = path_in_index_dir(index_path, slash ? slash + 1 : path);
-    if (access(sibling, F_OK) == 0) {
-        free(recorded);
-        return sibling;
-    }
-    free(sibling);
+    char *moved = find_moved(index_path, path[0] == '/' ? path + 1 : path);
+    if (moved) { free(recorded); return moved; }
     return recorded;
 }
 

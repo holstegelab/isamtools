@@ -34,10 +34,14 @@ char *isam_store_index_path_for(const char *store_path);
 
 /* malloc'd paths; absolute paths and URIs are preserved. CLI paths use cwd,
  * while relative persisted references use the containing index directory.
- * A persisted reference that does not exist resolves to the file with the
- * same name next to the index, when that file exists. */
+ * A persisted reference that does not exist resolves, when one exists, to
+ * the longest tail of the recorded path that still names a folder
+ * (store/canon.ssam), looked up from the index folder and each folder above
+ * it; else to the file with the same name next to the index. */
 char *isam_path_absolute(const char *path);
 char *isam_path_relative_to_index(const char *index_path, const char *path);
+/* The recorded relative path joined to the index folder, without lookup. */
+char *isam_path_relative_to_index_plain(const char *index_path, const char *path);
 
 /* iso8601 utc timestamp, malloc'd */
 char *now_iso8601(void);
