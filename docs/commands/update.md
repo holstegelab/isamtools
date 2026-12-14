@@ -14,6 +14,7 @@ isamtools update [options] <isam-or-store>
 - `--reference-name NAME`: set store reference name metadata.
 - `--reference-fasta PATH`: set store reference FASTA metadata.
 - `--set KEY=VALUE`: set arbitrary metadata.
+- `--set-file KEY=FILE`: set metadata to the exact contents of FILE (`-` reads stdin). Trailing newlines are kept; files containing a NUL byte are refused.
 - `--unset KEY`: remove metadata.
 - `-h, --help`: show command help.
 

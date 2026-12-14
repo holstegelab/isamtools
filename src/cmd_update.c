@@ -17,9 +17,32 @@ static void usage(void) {
         "  --reference-name NAME  Set reference name (store).\n"
         "  --reference-fasta P    Set reference FASTA path (store).\n"
         "  --set KEY=VALUE        Set arbitrary meta key.\n"
+        "  --set-file KEY=FILE    Set meta key to the exact contents of FILE\n"
+        "                         ('-' reads stdin; trailing newlines are kept).\n"
         "  --unset KEY            Remove meta key.\n"
         "  -h, --help             Show this help.\n",
         stderr);
+}
+
+/* The whole file as a NUL-terminated string; meta values are C strings, so a
+ * NUL byte inside the file would silently truncate the value. */
+static char *read_value_file(const char *path) {
+    FILE *fp = strcmp(path, "-") == 0 ? stdin : fopen(path, "rb");
+    if (!fp) die("--set-file: cannot open '%s': %s", path, strerror(errno));
+    size_t len = 0, cap = 4096;
+    char *buf = xmalloc(cap);
+    for (;;) {
+        if (len + 1 >= cap) { cap *= 2; buf = xrealloc(buf, cap); }
+        size_t n = fread(buf + len, 1, cap - 1 - len, fp);
+        len += n;
+        if (n == 0) break;
+    }
+    if (ferror(fp)) die("--set-file: error reading '%s'", path);
+    if (fp != stdin) fclose(fp);
+    if (memchr(buf, '\0', len))
+        die("--set-file: '%s' contains a NUL byte; meta values are text", path);
+    buf[len] = '\0';
+    return buf;
 }
 
 static char *resolve_isam_path(const char *p) {
@@ -46,6 +69,7 @@ int cmd_update(int argc, char **argv) {
         {"reference-fasta",   required_argument, 0, 1004},
         {"set",               required_argument, 0, 1005},
         {"unset",             required_argument, 0, 1006},
+        {"set-file",          required_argument, 0, 1007},
         {"help",              no_argument,       0, 'h'},
         {0,0,0,0}
     };
@@ -66,6 +90,13 @@ int cmd_update(int argc, char **argv) {
             break;
         }
         case 1006: ADD_OP(optarg, NULL, 1); break;
+        case 1007: {
+            char *eq = strchr(optarg, '=');
+            if (!eq || eq == optarg || !eq[1]) die("--set-file requires KEY=FILE");
+            *eq = 0;
+            ADD_OP(xstrdup(optarg), read_value_file(eq + 1), 0);
+            break;
+        }
         case 'h':  usage(); free(ops); return 0;
         default:   usage(); free(ops); return 2;
         }

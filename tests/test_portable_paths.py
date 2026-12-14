@@ -142,6 +142,43 @@ class PortableBundleTests(unittest.TestCase):
         (self.bundle / 'canon.ssam').write_text('not an index\n')
         self.verify_reconstruction(self.view, cwd=self.other)
 
+    def update_result(self, *args, stdin=None):
+        return subprocess.run([str(self.tool), 'update', *args, str(self.view)],
+                              text=True, input=stdin, capture_output=True, cwd=self.base)
+
+    def test_set_file_stores_exact_file_contents(self):
+        value = 'line one\nline two\tTAB\n\n'
+        (self.base / 'value.txt').write_text(value)
+        result = self.update_result('--set-file', 'note_from_file=value.txt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(('note_from_file' + value).encode(), self.view.read_bytes())
+        result = self.update_result('--set-file', 'note_from_stdin=-', stdin='piped\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'note_from_stdinpiped\n', self.view.read_bytes())
+
+    def test_set_file_store_path_links_the_store(self):
+        (self.base / 'store-path.txt').write_text('canon.cram')
+        (self.base / 'store-index-path.txt').write_text('canon.ssam')
+        result = self.update_result('--set-file', 'store_path=store-path.txt',
+                                    '--set-file', 'store_index_path=store-index-path.txt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        relocated = self.base / 'restored_archive_bundle'
+        self.bundle.rename(relocated)
+        self.verify_reconstruction(relocated / 'hifi.hg38.isam', cwd=self.other)
+
+    def test_set_file_rejects_bad_input_and_changes_nothing(self):
+        before = self.view.read_bytes()
+        (self.base / 'nul.bin').write_bytes(b'a\0b')
+        for args, message in ((('--set-file', 'k=nul.bin'), 'NUL byte'),
+                              (('--set-file', 'k=absent.txt'), 'cannot open'),
+                              (('--set-file', 'no-equals'), 'KEY=FILE'),
+                              (('--set-file', '=value.txt'), 'KEY=FILE'),
+                              (('--set', 'k=v', '--set-file', 'k2=absent.txt'), 'cannot open')):
+            result = self.update_result(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(message, result.stderr)
+        self.assertEqual(self.view.read_bytes(), before)
+
     def test_explicit_relative_overrides_still_use_caller_cwd(self):
         view = self.move_bundle()
         self.run_command([str(self.tool), 'update', '--store-path', 'absent.cram',
